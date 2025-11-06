@@ -13,30 +13,53 @@ export async function updateSession(request: NextRequest) {
     return supabaseResponse;
   }
 
+  // Validate URL format before creating client
+  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
+  const supabaseKey = (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "").trim();
+  
+  // Double-check URL format - if invalid, skip Supabase operations
+  try {
+    const url = new URL(supabaseUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return supabaseResponse;
+    }
+  } catch {
+    // Invalid URL format, skip Supabase operations
+    console.warn("Invalid NEXT_PUBLIC_SUPABASE_URL format, skipping Supabase middleware");
+    return supabaseResponse;
+  }
+
   // With Fluid compute, don't put this client in a global environment
   // variable. Always create a new one on each request.
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value),
-          );
-          supabaseResponse = NextResponse.next({
-            request,
-          });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options),
-          );
+  let supabase;
+  try {
+    supabase = createServerClient(
+      supabaseUrl,
+      supabaseKey,
+      {
+        cookies: {
+          getAll() {
+            return request.cookies.getAll();
+          },
+          setAll(cookiesToSet) {
+            cookiesToSet.forEach(({ name, value }) =>
+              request.cookies.set(name, value),
+            );
+            supabaseResponse = NextResponse.next({
+              request,
+            });
+            cookiesToSet.forEach(({ name, value, options }) =>
+              supabaseResponse.cookies.set(name, value, options),
+            );
+          },
         },
       },
-    },
-  );
+    );
+  } catch (error) {
+    // If client creation fails, log and continue without auth
+    console.warn("Failed to create Supabase client:", error);
+    return supabaseResponse;
+  }
 
   // Do not run code between createServerClient and
   // supabase.auth.getClaims(). A simple mistake could make it very hard to debug
@@ -44,8 +67,15 @@ export async function updateSession(request: NextRequest) {
 
   // IMPORTANT: If you remove getClaims() and you use server-side rendering
   // with the Supabase client, your users may be randomly logged out.
-  const { data } = await supabase.auth.getClaims();
-  const user = data?.claims;
+  let user;
+  try {
+    const { data } = await supabase.auth.getClaims();
+    user = data?.claims;
+  } catch (error) {
+    // If auth check fails, continue without user
+    console.warn("Failed to get auth claims:", error);
+    user = null;
+  }
 
   if (
     request.nextUrl.pathname !== "/" &&
